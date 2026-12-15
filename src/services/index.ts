@@ -31,7 +31,7 @@ interface SocialActionResponse {
 
 const executeSocialAction = async <T>(
   action: string,
-  payload: Record<string, string>
+  payload: Record<string, string | boolean>
 ): Promise<T> => {
   const response = await functions.createExecution(
     SOCIAL_ACTIONS_FUNCTION_ID,
@@ -72,12 +72,6 @@ const socialActionsService = {
   notifyComment: (commentId: string) =>
     notifySafely('notifyComment', { commentId }),
 
-  notifyFriendRequest: (friendshipId: string) =>
-    notifySafely('notifyFriendRequest', { friendshipId }),
-
-  notifyFriendAccepted: (friendshipId: string) =>
-    notifySafely('notifyFriendAccepted', { friendshipId }),
-
   async reportPoem(poemId: string, reason: string): Promise<void> {
     await executeSocialAction('reportPoem', { poemId, reason });
   },
@@ -95,6 +89,30 @@ const socialActionsService = {
 
   async markMessagesRead(otherUserId: string): Promise<void> {
     await executeSocialAction('markMessagesRead', { otherUserId });
+  },
+
+  async sendFriendRequest(receiverId: string): Promise<Friendship> {
+    const result = await executeSocialAction<{ friendship: Friendship }>(
+      'sendFriendRequest',
+      { receiverId }
+    );
+    return result.friendship;
+  },
+
+  async respondFriendRequest(friendshipId: string, accept: boolean): Promise<void> {
+    await executeSocialAction('respondFriendRequest', { friendshipId, accept });
+  },
+
+  async cancelFriendRequest(friendshipId: string): Promise<void> {
+    await executeSocialAction('cancelFriendRequest', { friendshipId });
+  },
+
+  async removeFriend(friendshipId: string): Promise<void> {
+    await executeSocialAction('removeFriend', { friendshipId });
+  },
+
+  async deletePoem(poemId: string): Promise<void> {
+    await executeSocialAction('deletePoem', { poemId });
   }
 };
 
@@ -229,7 +247,11 @@ export const poemsService = {
     const response = await databases.createDocument(
       DB_ID, POEMS_COLLECTION_ID, ID.unique(),
       { ...poem, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
-      [Permission.read(Role.user(user.$id)), Permission.write(Role.user(user.$id))]
+      [
+        Permission.read(Role.user(user.$id)),
+        Permission.update(Role.user(user.$id)),
+        Permission.delete(Role.user(user.$id))
+      ]
     );
     return response as Poem;
   },
@@ -287,15 +309,9 @@ export const poemsService = {
     return response as Poem;
   },
 
+  // El borrado en cascada (likes, comentarios, favoritos y reportes) lo hace la función
   async deletePoem(poemId: string): Promise<void> {
-    await databases.deleteDocument(DB_ID, POEMS_COLLECTION_ID, poemId);
-    try {
-      await likesService.deleteLikesForPoem(poemId);
-      await commentsService.deleteCommentsForPoem(poemId);
-      await favoritesService.deleteFavoritesForPoem(poemId);
-    } catch (error) {
-      console.error('Error cleaning up data for poem:', error);
-    }
+    await socialActionsService.deletePoem(poemId);
   },
 
   async publishPoem(poemId: string): Promise<Poem> { return this.updatePoem(poemId, { published: true }); },
@@ -325,11 +341,6 @@ export const likesService = {
 
   async unlikePoem(likeDocumentId: string): Promise<void> {
     await databases.deleteDocument(DB_ID, LIKES_COLLECTION_ID, likeDocumentId);
-  },
-
-  async deleteLikesForPoem(poemId: string): Promise<void> {
-    const response = await databases.listDocuments(DB_ID, LIKES_COLLECTION_ID, [Query.equal('poemId', poemId)]);
-    await Promise.all(response.documents.map(doc => databases.deleteDocument(DB_ID, LIKES_COLLECTION_ID, doc.$id)));
   }
 };
 
@@ -355,15 +366,10 @@ export const favoritesService = {
 
   async removeFavorite(favoriteDocId: string): Promise<void> {
     await databases.deleteDocument(DB_ID, FAVORITES_COLLECTION_ID, favoriteDocId);
-  },
-
-  async deleteFavoritesForPoem(poemId: string): Promise<void> {
-    const response = await databases.listDocuments(DB_ID, FAVORITES_COLLECTION_ID, [Query.equal('poemId', poemId)]);
-    await Promise.all(response.documents.map(doc => databases.deleteDocument(DB_ID, FAVORITES_COLLECTION_ID, doc.$id)));
   }
 };
 
-// ---------- Helpers de amistades ----------
+// ---------- Helpers de amistades (solo lectura) ----------
 const FRIENDSHIP_RANK: Record<Friendship['status'], number> = {
   accepted: 0,
   pending: 1,
@@ -383,12 +389,6 @@ const findFriendshipDocs = async (a: string, b: string): Promise<Friendship[]> =
   return [...sent.documents, ...received.documents] as unknown as Friendship[];
 };
 
-const deleteFriendshipDocs = async (docs: Friendship[]): Promise<void> => {
-  await Promise.allSettled(
-    docs.map(d => databases.deleteDocument(DB_ID, FRIENDSHIPS_COLLECTION_ID, d.$id))
-  );
-};
-
 // Una sola entrada por persona, aunque existan duplicados en la base de datos
 const uniqueByCounterpart = (list: Friendship[], me: string): Friendship[] => {
   const seen = new Set<string>();
@@ -400,31 +400,14 @@ const uniqueByCounterpart = (list: Friendship[], me: string): Friendship[] => {
   });
 };
 
-// Friendships Services
+// Friendships Services: las escrituras pasan por la función en el servidor
 export const friendshipsService = {
   async sendRequest(
-    senderId: string,
+    _senderId: string,
     _senderName: string,
     receiverId: string
   ): Promise<Friendship> {
-    const docs = await findFriendshipDocs(senderId, receiverId);
-
-    // Si ya hay una relación activa (aceptada o pendiente), no crear otra
-    const active = docs
-      .filter(d => d.status !== 'rejected')
-      .sort((x, y) => FRIENDSHIP_RANK[x.status] - FRIENDSHIP_RANK[y.status])[0];
-    if (active) return active;
-
-    // Solo quedan restos rechazados: se limpian y se crea una solicitud nueva
-    await deleteFriendshipDocs(docs);
-
-    const response = await databases.createDocument(
-      DB_ID, FRIENDSHIPS_COLLECTION_ID, ID.unique(),
-      { senderId, receiverId, status: 'pending' }
-    );
-    const created = response as unknown as Friendship;
-    await socialActionsService.notifyFriendRequest(created.$id);
-    return created;
+    return socialActionsService.sendFriendRequest(receiverId);
   },
 
   async getFriendshipBetween(userId1: string, userId2: string): Promise<Friendship | null> {
@@ -441,33 +424,15 @@ export const friendshipsService = {
     _acceptorName: string,
     _senderId: string
   ): Promise<void> {
-    const doc = (await databases.getDocument(
-      DB_ID, FRIENDSHIPS_COLLECTION_ID, friendshipId
-    )) as unknown as Friendship;
-
-    await databases.updateDocument(
-      DB_ID, FRIENDSHIPS_COLLECTION_ID, friendshipId, { status: 'accepted' }
-    );
-
-    // Limpiar duplicados del mismo par de usuarios
-    try {
-      const docs = await findFriendshipDocs(doc.senderId, doc.receiverId);
-      await deleteFriendshipDocs(docs.filter(d => d.$id !== friendshipId));
-    } catch (err) {
-      console.warn('No se pudieron limpiar duplicados de amistad:', err);
-    }
-
-    await socialActionsService.notifyFriendAccepted(friendshipId);
+    await socialActionsService.respondFriendRequest(friendshipId, true);
   },
 
   async rejectRequest(friendshipId: string): Promise<void> {
-    await databases.updateDocument(
-      DB_ID, FRIENDSHIPS_COLLECTION_ID, friendshipId, { status: 'rejected' }
-    );
+    await socialActionsService.respondFriendRequest(friendshipId, false);
   },
 
   async cancelRequest(friendshipId: string): Promise<void> {
-    await databases.deleteDocument(DB_ID, FRIENDSHIPS_COLLECTION_ID, friendshipId);
+    await socialActionsService.cancelFriendRequest(friendshipId);
   },
 
   async getFriends(userId: string): Promise<Friendship[]> {
@@ -503,23 +468,8 @@ export const friendshipsService = {
       : friendship.senderId;
   },
 
-  // Elimina TODOS los documentos de amistad entre ambos, no solo uno
   async removeFriend(friendshipId: string): Promise<void> {
-    let docs: Friendship[] = [];
-    try {
-      const doc = (await databases.getDocument(
-        DB_ID, FRIENDSHIPS_COLLECTION_ID, friendshipId
-      )) as unknown as Friendship;
-      docs = await findFriendshipDocs(doc.senderId, doc.receiverId);
-    } catch {
-      // Si no se pudo leer, se intenta borrar el documento indicado
-    }
-
-    if (docs.length === 0) {
-      await databases.deleteDocument(DB_ID, FRIENDSHIPS_COLLECTION_ID, friendshipId);
-      return;
-    }
-    await deleteFriendshipDocs(docs);
+    await socialActionsService.removeFriend(friendshipId);
   }
 };
 
@@ -544,11 +494,6 @@ export const commentsService = {
 
   async deleteComment(commentId: string): Promise<void> {
     await databases.deleteDocument(DB_ID, COMMENTS_COLLECTION_ID, commentId);
-  },
-
-  async deleteCommentsForPoem(poemId: string): Promise<void> {
-    const response = await databases.listDocuments(DB_ID, COMMENTS_COLLECTION_ID, [Query.equal('poemId', poemId)]);
-    await Promise.all(response.documents.map(doc => databases.deleteDocument(DB_ID, COMMENTS_COLLECTION_ID, doc.$id)));
   }
 };
 
@@ -629,15 +574,17 @@ export const adminService = {
   }
 };
 
-
-
 // User Profile Services
 export const userService = {
   async createUserProfile(userId: string, email: string, name: string) {
     const response = await databases.createDocument(
       DB_ID, USERS_COLLECTION_ID, userId,
       { email, name, bio: '', createdAt: new Date().toISOString() },
-      [Permission.read(Role.user(userId)), Permission.write(Role.user(userId))]
+      [
+        Permission.read(Role.user(userId)),
+        Permission.update(Role.user(userId)),
+        Permission.delete(Role.user(userId))
+      ]
     );
     return response;
   },

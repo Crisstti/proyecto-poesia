@@ -25,6 +25,8 @@ const REPORT_REASONS = [
   'Otro motivo'
 ];
 
+const FRIEND_RANK = { accepted: 0, pending: 1, rejected: 2 };
+
 class HttpError extends Error {
   constructor(status, message) {
     super(message);
@@ -89,18 +91,24 @@ export default async ({ req, res, log, error }) => {
     }
   };
 
-  const areFriends = async (a, b) => {
+  const findFriendshipDocs = async (a, b) => {
     const [x, y] = await Promise.all([
       db.listDocuments(DB, C.friendships, [
-        Query.equal('senderId', a), Query.equal('receiverId', b),
-        Query.equal('status', 'accepted'), Query.limit(1)
+        Query.equal('senderId', a), Query.equal('receiverId', b), Query.limit(100)
       ]),
       db.listDocuments(DB, C.friendships, [
-        Query.equal('senderId', b), Query.equal('receiverId', a),
-        Query.equal('status', 'accepted'), Query.limit(1)
+        Query.equal('senderId', b), Query.equal('receiverId', a), Query.limit(100)
       ])
     ]);
-    return x.total + y.total > 0;
+    return [...x.documents, ...y.documents];
+  };
+
+  const deleteDocs = (collectionId, docs) =>
+    Promise.allSettled(docs.map(d => db.deleteDocument(DB, collectionId, d.$id)));
+
+  const areFriends = async (a, b) => {
+    const docs = await findFriendshipDocs(a, b);
+    return docs.some(d => d.status === 'accepted');
   };
 
   // Borra todos los documentos que cumplan las condiciones (con tope de seguridad)
@@ -182,6 +190,7 @@ export default async ({ req, res, log, error }) => {
     const callerName = isAdmin ? PLATFORM_NAME : caller.name;
 
     switch (body.action) {
+      // ------------------------------------------------------------------ MENSAJES
       case 'sendMessage': {
         const receiverId = String(body.receiverId || '');
         const text = String(body.content || '').trim();
@@ -307,6 +316,7 @@ export default async ({ req, res, log, error }) => {
         return res.json({ success: true, updated: unread.total });
       }
 
+      // ------------------------------------------------------------------ NOTIFICACIONES
       case 'notifyLike': {
         const poemId = String(body.poemId || '');
         if (!poemId) fail(400, 'Falta la poesía');
@@ -361,6 +371,7 @@ export default async ({ req, res, log, error }) => {
         return res.json({ success: true });
       }
 
+      // Se conservan por compatibilidad con la versión anterior del frontend
       case 'notifyFriendRequest': {
         const friendshipId = String(body.friendshipId || '');
         if (!friendshipId) fail(400, 'Falta la solicitud');
@@ -397,6 +408,126 @@ export default async ({ req, res, log, error }) => {
         return res.json({ success: true });
       }
 
+      // ------------------------------------------------------------------ AMISTADES
+      case 'sendFriendRequest': {
+        const receiverId = String(body.receiverId || '');
+        if (!receiverId) fail(400, 'Falta el destinatario');
+        if (receiverId === callerId) fail(400, 'No puedes enviarte una solicitud a ti mismo');
+
+        try {
+          await users.get(receiverId);
+        } catch {
+          fail(404, 'El usuario no existe');
+        }
+
+        const docs = await findFriendshipDocs(callerId, receiverId);
+
+        // Si ya hay una relación activa (aceptada o pendiente), no crear otra
+        const active = docs
+          .filter(d => d.status !== 'rejected')
+          .sort((x, y) => FRIEND_RANK[x.status] - FRIEND_RANK[y.status])[0];
+        if (active) return res.json({ success: true, friendship: active });
+
+        // Solo quedan restos rechazados: se limpian y se crea una solicitud nueva
+        await deleteDocs(C.friendships, docs);
+
+        const friendship = await db.createDocument(
+          DB, C.friendships, ID.unique(),
+          { senderId: callerId, receiverId, status: 'pending' },
+          [
+            Permission.read(Role.user(callerId)),
+            Permission.read(Role.user(receiverId))
+          ]
+        );
+
+        await createNotification({
+          userId: receiverId,
+          type: 'friend_request',
+          fromUserId: callerId,
+          fromUserName: callerName,
+          message: `${callerName} te envió una solicitud de amistad`,
+          linkTo: '/contacts'
+        });
+
+        return res.json({ success: true, friendship });
+      }
+
+      case 'respondFriendRequest': {
+        const friendshipId = String(body.friendshipId || '');
+        const accept = body.accept === true || body.accept === 'true';
+        if (!friendshipId) fail(400, 'Falta la solicitud');
+
+        const f = await db.getDocument(DB, C.friendships, friendshipId);
+        if (f.receiverId !== callerId || f.status !== 'pending') fail(403, 'No autorizado');
+
+        const friendship = await db.updateDocument(DB, C.friendships, friendshipId, {
+          status: accept ? 'accepted' : 'rejected'
+        });
+
+        if (accept) {
+          // Limpiar duplicados del mismo par de usuarios
+          try {
+            const docs = await findFriendshipDocs(f.senderId, f.receiverId);
+            await deleteDocs(C.friendships, docs.filter(d => d.$id !== friendshipId));
+          } catch (err) {
+            error(`No se pudieron limpiar duplicados: ${err.message}`);
+          }
+
+          await createNotification({
+            userId: f.senderId,
+            type: 'friend_request',
+            fromUserId: callerId,
+            fromUserName: callerName,
+            message: `${callerName} aceptó tu solicitud de amistad`,
+            linkTo: '/contacts'
+          });
+        }
+
+        return res.json({ success: true, friendship });
+      }
+
+      case 'cancelFriendRequest': {
+        const friendshipId = String(body.friendshipId || '');
+        if (!friendshipId) fail(400, 'Falta la solicitud');
+
+        const f = await db.getDocument(DB, C.friendships, friendshipId);
+        if (f.senderId !== callerId || f.status !== 'pending') fail(403, 'No autorizado');
+
+        await db.deleteDocument(DB, C.friendships, friendshipId);
+        return res.json({ success: true });
+      }
+
+      case 'removeFriend': {
+        const friendshipId = String(body.friendshipId || '');
+        if (!friendshipId) fail(400, 'Falta la amistad');
+
+        const f = await db.getDocument(DB, C.friendships, friendshipId);
+        if (f.senderId !== callerId && f.receiverId !== callerId) fail(403, 'No autorizado');
+
+        // Elimina todos los documentos entre ambos, no solo uno
+        const docs = await findFriendshipDocs(f.senderId, f.receiverId);
+        await deleteDocs(C.friendships, docs);
+        return res.json({ success: true });
+      }
+
+      // ------------------------------------------------------------------ POESÍAS
+      case 'deletePoem': {
+        const poemId = String(body.poemId || '');
+        if (!poemId) fail(400, 'Falta la poesía');
+
+        const poem = await db.getDocument(DB, C.poems, poemId);
+        if (poem.userId !== callerId && !isAdmin) fail(403, 'No autorizado');
+
+        await deleteWhere(C.likes, [Query.equal('poemId', poemId)]);
+        await deleteWhere(C.comments, [Query.equal('poemId', poemId)]);
+        await deleteWhere(C.favorites, [Query.equal('poemId', poemId)]);
+        await deleteWhere(C.reports, [Query.equal('poemId', poemId)]);
+        await db.deleteDocument(DB, C.poems, poemId);
+
+        return res.json({ success: true });
+      }
+
+      // ------------------------------------------------------------------ REPORTES
       case 'reportPoem': {
         const poemId = String(body.poemId || '');
         const reason = String(body.reason || '');
@@ -463,7 +594,7 @@ export default async ({ req, res, log, error }) => {
         return res.json({ success: true });
       }
 
-      // El usuario elimina su propia cuenta (datos + credenciales)
+      // ------------------------------------------------------------------ CUENTAS
       case 'deleteMyAccount': {
         if (isAdmin || callerId === ADMIN_USER_ID) {
           fail(403, 'La cuenta de administrador no se puede eliminar desde aquí');
@@ -477,7 +608,6 @@ export default async ({ req, res, log, error }) => {
         return res.json({ success: true });
       }
 
-      // El admin elimina a otro usuario (datos + credenciales)
       case 'adminDeleteUser': {
         if (!isAdmin) fail(403, 'No autorizado');
         const targetId = String(body.userId || '');
