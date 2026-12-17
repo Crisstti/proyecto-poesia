@@ -21,6 +21,10 @@ import {
   SOCIAL_ACTIONS_FUNCTION_ID
 } from './appwrite';
 
+// Appwrite devuelve documentos genéricos: aquí se convierten al tipo de la app
+const toDoc = <T>(doc: unknown): T => doc as T;
+const toDocs = <T>(docs: unknown[]): T[] => docs as T[];
+
 const functions = new Functions(appwrite.client);
 
 interface SocialActionResponse {
@@ -120,7 +124,7 @@ const socialActionsService = {
 export const authService = {
   async register(email: string, password: string, name: string): Promise<User> {
     const user = await account.create(ID.unique(), email, password, name);
-    return user as User;
+    return toDoc<User>(user);
   },
   async login(email: string, password: string) {
     return await account.createEmailPasswordSession(email, password);
@@ -131,7 +135,7 @@ export const authService = {
   async getCurrentUser(): Promise<User | null> {
     try {
       const user = await account.get();
-      return user as User;
+      return toDoc<User>(user);
     } catch {
       return null;
     }
@@ -142,8 +146,13 @@ export const authService = {
       `${window.location.origin}/reset-password`
     );
   },
-  async confirmPasswordReset(userId: string, secret: string, newPassword: string, confirmPassword: string) {
-    return await account.updateRecovery(userId, secret, newPassword, confirmPassword);
+  async confirmPasswordReset(
+    userId: string,
+    secret: string,
+    newPassword: string,
+    _confirmPassword: string
+  ) {
+    return await account.updateRecovery(userId, secret, newPassword);
   },
   async updateProfile(name: string) {
     return await account.updateName(name);
@@ -184,7 +193,7 @@ export const notificationsService = {
         Query.limit(50)
       ]
     );
-    return response.documents as Notification[];
+    return toDocs<Notification>(response.documents);
   },
 
   async getUnreadCount(userId: string): Promise<number> {
@@ -253,17 +262,17 @@ export const poemsService = {
         Permission.delete(Role.user(user.$id))
       ]
     );
-    return response as Poem;
+    return toDoc<Poem>(response);
   },
 
   async getPoem(poemId: string): Promise<Poem> {
     const response = await databases.getDocument(DB_ID, POEMS_COLLECTION_ID, poemId);
-    return response as Poem;
+    return toDoc<Poem>(response);
   },
 
   async getUserPoems(userId: string): Promise<Poem[]> {
     const response = await databases.listDocuments(DB_ID, POEMS_COLLECTION_ID, [Query.equal('userId', userId)]);
-    return response.documents as Poem[];
+    return toDocs<Poem>(response.documents);
   },
 
   async getPublishedPoems(page: number = 1, limit: number = 6): Promise<{ poems: Poem[]; total: number }> {
@@ -272,7 +281,7 @@ export const poemsService = {
       Query.equal('published', true), Query.orderDesc('updatedAt'),
       Query.limit(limit), Query.offset(offset)
     ]);
-    return { poems: response.documents as Poem[], total: response.total };
+    return { poems: toDocs<Poem>(response.documents), total: response.total };
   },
 
   async searchPublishedPoems(term: string): Promise<{ poems: Poem[]; total: number }> {
@@ -284,7 +293,7 @@ export const poemsService = {
     const seen = new Set<string>();
     const merged: Poem[] = [];
     for (const doc of [...byTitle.documents, ...byTheme.documents, ...byAuthor.documents]) {
-      if (!seen.has(doc.$id)) { seen.add(doc.$id); merged.push(doc as Poem); }
+      if (!seen.has(doc.$id)) { seen.add(doc.$id); merged.push(toDoc<Poem>(doc)); }
     }
     return { poems: merged, total: merged.length };
   },
@@ -292,21 +301,21 @@ export const poemsService = {
   async getPoemsByIds(poemIds: string[]): Promise<Poem[]> {
     if (poemIds.length === 0) return [];
     const response = await databases.listDocuments(DB_ID, POEMS_COLLECTION_ID, [Query.equal('$id', poemIds)]);
-    return response.documents as Poem[];
+    return toDocs<Poem>(response.documents);
   },
 
   async getPublishedPoemsByUser(userId: string): Promise<Poem[]> {
     const response = await databases.listDocuments(DB_ID, POEMS_COLLECTION_ID, [
       Query.equal('userId', userId), Query.equal('published', true), Query.orderDesc('createdAt')
     ]);
-    return response.documents as Poem[];
+    return toDocs<Poem>(response.documents);
   },
 
   async updatePoem(poemId: string, updates: Partial<Poem>): Promise<Poem> {
     const response = await databases.updateDocument(DB_ID, POEMS_COLLECTION_ID, poemId,
       { ...updates, updatedAt: new Date().toISOString() }
     );
-    return response as Poem;
+    return toDoc<Poem>(response);
   },
 
   // El borrado en cascada (likes, comentarios, favoritos y reportes) lo hace la función
@@ -386,7 +395,7 @@ const findFriendshipDocs = async (a: string, b: string): Promise<Friendship[]> =
       Query.equal('senderId', b), Query.equal('receiverId', a), Query.limit(100)
     ])
   ]);
-  return [...sent.documents, ...received.documents] as unknown as Friendship[];
+  return toDocs<Friendship>([...sent.documents, ...received.documents]);
 };
 
 // Una sola entrada por persona, aunque existan duplicados en la base de datos
@@ -444,7 +453,7 @@ export const friendshipsService = {
         Query.equal('receiverId', userId), Query.equal('status', 'accepted'), Query.limit(100)
       ])
     ]);
-    const all = [...sent.documents, ...received.documents] as unknown as Friendship[];
+    const all = toDocs<Friendship>([...sent.documents, ...received.documents]);
     return uniqueByCounterpart(all, userId);
   },
 
@@ -452,14 +461,14 @@ export const friendshipsService = {
     const response = await databases.listDocuments(DB_ID, FRIENDSHIPS_COLLECTION_ID, [
       Query.equal('receiverId', userId), Query.equal('status', 'pending'), Query.limit(100)
     ]);
-    return uniqueByCounterpart(response.documents as unknown as Friendship[], userId);
+    return uniqueByCounterpart(toDocs<Friendship>(response.documents), userId);
   },
 
   async getPendingSent(userId: string): Promise<Friendship[]> {
     const response = await databases.listDocuments(DB_ID, FRIENDSHIPS_COLLECTION_ID, [
       Query.equal('senderId', userId), Query.equal('status', 'pending'), Query.limit(100)
     ]);
-    return uniqueByCounterpart(response.documents as unknown as Friendship[], userId);
+    return uniqueByCounterpart(toDocs<Friendship>(response.documents), userId);
   },
 
   getFriendId(friendship: Friendship, currentUserId: string): string {
@@ -479,7 +488,7 @@ export const commentsService = {
     const response = await databases.listDocuments(DB_ID, COMMENTS_COLLECTION_ID, [
       Query.equal('poemId', poemId), Query.orderAsc('createdAt')
     ]);
-    return response.documents as Comment[];
+    return toDocs<Comment>(response.documents);
   },
 
   async createComment(poemId: string, userId: string, authorName: string, content: string, _poemAuthorId: string, _poemTitle: string): Promise<Comment> {
@@ -489,7 +498,7 @@ export const commentsService = {
       [Permission.read(Role.any()), Permission.delete(Role.user(userId))]
     );
     await socialActionsService.notifyComment(response.$id);
-    return response as Comment;
+    return toDoc<Comment>(response);
   },
 
   async deleteComment(commentId: string): Promise<void> {
@@ -504,7 +513,7 @@ export const messagesService = {
       databases.listDocuments(DB_ID, MESSAGES_COLLECTION_ID, [Query.equal('senderId', userId), Query.equal('receiverId', otherUserId)]),
       databases.listDocuments(DB_ID, MESSAGES_COLLECTION_ID, [Query.equal('senderId', otherUserId), Query.equal('receiverId', userId)])
     ]);
-    const all = [...sent.documents, ...received.documents] as Message[];
+    const all = toDocs<Message>([...sent.documents, ...received.documents]);
     return all.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
   },
 
@@ -525,7 +534,7 @@ export const messagesService = {
       databases.listDocuments(DB_ID, MESSAGES_COLLECTION_ID, [Query.equal('senderId', userId), Query.orderDesc('createdAt'), Query.limit(100)]),
       databases.listDocuments(DB_ID, MESSAGES_COLLECTION_ID, [Query.equal('receiverId', userId), Query.orderDesc('createdAt'), Query.limit(100)])
     ]);
-    return [...sent.documents, ...received.documents] as Message[];
+    return toDocs<Message>([...sent.documents, ...received.documents]);
   },
 
   getConversationPartnerId(message: Message, currentUserId: string): string {
@@ -592,7 +601,7 @@ export const userService = {
   async getUserProfile(userId: string): Promise<UserProfile | null> {
     try {
       const response = await databases.getDocument(DB_ID, USERS_COLLECTION_ID, userId);
-      return response as UserProfile;
+      return toDoc<UserProfile>(response);
     } catch {
       return null;
     }
@@ -602,14 +611,14 @@ export const userService = {
     const response = await databases.listDocuments(DB_ID, USERS_COLLECTION_ID, [
       Query.search('name', term), Query.limit(10)
     ]);
-    return response.documents.filter(doc => doc.$id !== currentUserId) as UserProfile[];
+    return toDocs<UserProfile>(response.documents.filter(doc => doc.$id !== currentUserId));
   },
 
   async getAllUsers(): Promise<UserProfile[]> {
     const response = await databases.listDocuments(DB_ID, USERS_COLLECTION_ID, [
       Query.orderDesc('createdAt'), Query.limit(100)
     ]);
-    return response.documents as UserProfile[];
+    return toDocs<UserProfile>(response.documents);
   },
 
   async updateUserProfile(userId: string, updates: any) {

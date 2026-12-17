@@ -78,7 +78,7 @@ export const Admin: React.FC = () => {
       DB_ID, REPORTS_COLLECTION_ID,
       [Query.orderDesc('createdAt'), Query.limit(100)]
     );
-    const reportsData = response.documents as Report[];
+    const reportsData = response.documents as unknown as Report[];
     const reportsWithPoems = await Promise.all(
       reportsData.map(async report => {
         try {

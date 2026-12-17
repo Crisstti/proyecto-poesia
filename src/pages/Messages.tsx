@@ -133,11 +133,6 @@ export const Messages: React.FC = () => {
     return () => { unsubscribe(); };
   }, [user]);
 
-  // Amigos sin conversación activa (para nueva conversación)
-  const friendsWithoutConversation = friends.filter(
-    f => !conversations.some(c => c.partner.$id === f.$id)
-  );
-
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
       {/* Header */}

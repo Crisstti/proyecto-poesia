@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { validatePassword } from '../utils';
 import { translateAppwriteError } from '../utils/errorMessages';
 import { Settings as SettingsIcon, AlertCircle, CheckCircle, Lock, ArrowLeft, Trash2 } from 'lucide-react';
-import { accountService, authService, poemsService, userService, likesService, commentsService, favoritesService, friendshipsService, messagesService } from '../services';
+import { accountService, authService } from '../services';
 
 export const Settings: React.FC = () => {
   const { updatePassword, user, logout } = useAuth();

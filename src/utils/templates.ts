@@ -1,12 +1,4 @@
 import { PoetyTemplate } from '../types';
-import { 
-  BookOpen, 
-  FileText, 
-  Heart, 
-  Zap, 
-  Feather,
-  ScrollText
-} from 'lucide-react';
 
 export const poetryTemplates: PoetyTemplate[] = [
   {
