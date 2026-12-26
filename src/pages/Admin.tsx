@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { databases, DB_ID, REPORTS_COLLECTION_ID, POEMS_COLLECTION_ID, USERS_COLLECTION_ID, COMMENTS_COLLECTION_ID, Query } from '../services/appwrite';
 import { poemsService, userService, messagesService, adminService } from '../services';
 import { Poem, UserProfile } from '../types';
+import { AdminMaintenance } from '../components/AdminMaintenance';
 import { Shield, Trash2, X, BookOpen, Users, MessageSquare, Flag, Eye, CheckCircle, RefreshCw } from 'lucide-react';
 
 const ADMIN_ID = '6a6617dc00119938ce6e';
@@ -621,7 +622,8 @@ export const Admin: React.FC = () => {
           </>
         )}
       </div>
-
+      <AdminMaintenance />
+      
       {/* Modal de reportes */}
       {modal.phase !== 'closed' && (
         <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">

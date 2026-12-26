@@ -248,6 +248,15 @@ export const notificationsService = {
   }
 };
 
+// Permisos de una poesía: el autor controla la suya; si está publicada,
+// cualquier usuario con sesión puede leerla
+const poemPermissions = (ownerId: string, published: boolean): string[] => [
+  Permission.read(Role.user(ownerId)),
+  Permission.update(Role.user(ownerId)),
+  Permission.delete(Role.user(ownerId)),
+  ...(published ? [Permission.read(Role.users())] : [])
+];
+
 // Poems Services
 export const poemsService = {
   async createPoem(poem: Omit<Poem, '$id' | 'createdAt' | 'updatedAt'>): Promise<Poem> {
@@ -256,11 +265,7 @@ export const poemsService = {
     const response = await databases.createDocument(
       DB_ID, POEMS_COLLECTION_ID, ID.unique(),
       { ...poem, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
-      [
-        Permission.read(Role.user(user.$id)),
-        Permission.update(Role.user(user.$id)),
-        Permission.delete(Role.user(user.$id))
-      ]
+      poemPermissions(user.$id, poem.published === true)
     );
     return toDoc<Poem>(response);
   },
@@ -312,9 +317,20 @@ export const poemsService = {
   },
 
   async updatePoem(poemId: string, updates: Partial<Poem>): Promise<Poem> {
-    const response = await databases.updateDocument(DB_ID, POEMS_COLLECTION_ID, poemId,
-      { ...updates, updatedAt: new Date().toISOString() }
-    );
+    const data = { ...updates, updatedAt: new Date().toISOString() };
+
+    // Al publicar o despublicar cambia quién puede leer la poesía
+    if (typeof updates.published === 'boolean') {
+      const user = await authService.getCurrentUser();
+      if (!user) throw new Error('User not authenticated');
+      const response = await databases.updateDocument(
+        DB_ID, POEMS_COLLECTION_ID, poemId, data,
+        poemPermissions(user.$id, updates.published)
+      );
+      return toDoc<Poem>(response);
+    }
+
+    const response = await databases.updateDocument(DB_ID, POEMS_COLLECTION_ID, poemId, data);
     return toDoc<Poem>(response);
   },
 
@@ -580,15 +596,30 @@ export const accountService = {
 export const adminService = {
   async deleteUser(userId: string): Promise<void> {
     await executeSocialAction('adminDeleteUser', { userId });
+  },
+
+  // Cuentas con su email (solo admin: el email ya no está en el perfil público)
+  async listUsers(): Promise<UserProfile[]> {
+    const result = await executeSocialAction<{ users: UserProfile[] }>('adminListUsers', {});
+    return result.users;
+  },
+
+  // Ajusta los permisos de lectura de todas las poesías según estén publicadas o no
+  async syncPoemPermissions(): Promise<{ total: number; updated: number; failed: number }> {
+    return executeSocialAction<{ total: number; updated: number; failed: number }>(
+      'syncPoemPermissions',
+      {}
+    );
   }
 };
 
 // User Profile Services
 export const userService = {
-  async createUserProfile(userId: string, email: string, name: string) {
+  // El email NO se guarda en el perfil público: vive solo en la cuenta de acceso
+  async createUserProfile(userId: string, _email: string, name: string) {
     const response = await databases.createDocument(
       DB_ID, USERS_COLLECTION_ID, userId,
-      { email, name, bio: '', createdAt: new Date().toISOString() },
+      { name, bio: '', createdAt: new Date().toISOString() },
       [
         Permission.read(Role.user(userId)),
         Permission.update(Role.user(userId)),
@@ -614,11 +645,9 @@ export const userService = {
     return toDocs<UserProfile>(response.documents.filter(doc => doc.$id !== currentUserId));
   },
 
+  // Solo admin: lee las cuentas desde la función, con su email
   async getAllUsers(): Promise<UserProfile[]> {
-    const response = await databases.listDocuments(DB_ID, USERS_COLLECTION_ID, [
-      Query.orderDesc('createdAt'), Query.limit(100)
-    ]);
-    return toDocs<UserProfile>(response.documents);
+    return adminService.listUsers();
   },
 
   async updateUserProfile(userId: string, updates: any) {

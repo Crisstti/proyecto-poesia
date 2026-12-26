@@ -620,6 +620,63 @@ export default async ({ req, res, log, error }) => {
         return res.json({ success: true });
       }
 
+      // El admin lista las cuentas con su email (el email ya no se guarda en el perfil público)
+      case 'adminListUsers': {
+        if (!isAdmin) fail(403, 'No autorizado');
+
+        const list = await users.list([Query.limit(100), Query.orderDesc('$createdAt')]);
+        return res.json({
+          success: true,
+          users: list.users
+            .filter(u => u.$id !== ADMIN_USER_ID)
+            .map(u => ({
+              $id: u.$id,
+              name: u.name,
+              email: u.email,
+              bio: '',
+              createdAt: u.$createdAt
+            }))
+        });
+      }
+
+      // Ajusta el permiso de lectura de TODAS las poesías:
+      // publicadas = cualquier usuario con sesión, borradores = solo su autor
+      case 'syncPoemPermissions': {
+        if (!isAdmin) fail(403, 'No autorizado');
+
+        let cursor = null;
+        let total = 0;
+        let updated = 0;
+
+        for (let i = 0; i < 100; i++) {
+          const queries = [Query.limit(100)];
+          if (cursor) queries.push(Query.cursorAfter(cursor));
+
+          const page = await db.listDocuments(DB, C.poems, queries);
+          if (page.documents.length === 0) break;
+
+          const results = await Promise.allSettled(
+            page.documents.map(poem => {
+              const perms = [
+                Permission.read(Role.user(poem.userId)),
+                Permission.update(Role.user(poem.userId)),
+                Permission.delete(Role.user(poem.userId))
+              ];
+              if (poem.published === true) perms.push(Permission.read(Role.users()));
+              return db.updateDocument(DB, C.poems, poem.$id, {}, perms);
+            })
+          );
+
+          total += results.length;
+          updated += results.filter(r => r.status === 'fulfilled').length;
+
+          cursor = page.documents[page.documents.length - 1].$id;
+          if (page.documents.length < 100) break;
+        }
+
+        return res.json({ success: true, total, updated, failed: total - updated });
+      }
+
       default:
         fail(400, 'Acción desconocida');
     }
